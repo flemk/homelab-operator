@@ -1,8 +1,12 @@
 '''Models for the web UI of the homelab operator.'''
+import math
 import os
+import re
 import requests
 import socket
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models, transaction
 from django.utils import timezone
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -20,6 +24,10 @@ class UserProfile(models.Model):
     show_networks = models.BooleanField(default=True, help_text='Show or hide networks in the UI')
     show_ingress = models.BooleanField(default=True,
                                        help_text='Show or hide ingress section in the UI')
+    show_rack = models.BooleanField(default=True,
+                                    help_text='Show or hide the rack section in the UI')
+    #show_byte_buddies = models.BooleanField(default=True,
+    #                                        help_text='Show or hide Byte Buddies in the UI')
     dark_mode = models.BooleanField(default=False,
                                     help_text='Enable Dark Mode (experimental)')
     # notifications = ...  # TODO: Implement notifications
@@ -480,3 +488,268 @@ class MaintenanceReport(models.Model):
                                 help_text='Date of the maintenance task')
     notes = models.TextField(null=True, blank=True,
                              help_text='Additional notes about the maintenance task')
+
+class LayoutError(ValueError):
+    '''Raised when a rack layout is invalid. The message is meant for the user.'''
+
+class Rack(models.Model):
+    '''Model representing a physical rack of a homelab. U1 is the bottom slot.'''
+    name = models.CharField(max_length=100)
+    height_u = models.PositiveSmallIntegerField(
+        default=12, validators=[MinValueValidator(1), MaxValueValidator(60)],
+        help_text='Height of the rack in rack units (U)')
+    note = models.TextField(null=True, blank=True)
+    homelab = models.ForeignKey('Homelab', on_delete=models.CASCADE, related_name='racks')
+    user = models.ForeignKey('auth.User', on_delete=models.CASCADE, null=True, blank=True)
+
+    class Meta:
+        ordering = ['name', 'id']
+
+    def __str__(self):
+        return str(self.name)
+
+    def u_numbers(self):
+        '''Returns the slot numbers from top to bottom.'''
+        return list(range(self.height_u, 0, -1))
+
+    def is_free(self, position_u, height_u, exclude_item_id=None):
+        '''Checks whether a device of height_u fits at position_u without overlapping.'''
+        if position_u is None or position_u < 1 or position_u + height_u - 1 > self.height_u:
+            return False
+        top_u = position_u + height_u - 1
+        for item in self.items.exclude(id=exclude_item_id):
+            if item.position_u is not None and \
+                    item.position_u <= top_u and position_u <= item.top_u:
+                return False
+        return True
+
+    def free_position(self, height_u, exclude_item_id=None):
+        '''Returns the highest bottom position where a device of height_u fits, or None.'''
+        for position_u in range(self.height_u - height_u + 1, 0, -1):
+            if self.is_free(position_u, height_u, exclude_item_id):
+                return position_u
+        return None
+
+    def apply_layout(self, positions):
+        '''Moves devices to new bottom positions ({item_id: position_u}) in one transaction.
+
+        Devices that are not mentioned keep their position. Raises LayoutError and saves
+        nothing if a device is unknown, a position is invalid, or devices would overlap.
+        '''
+        items = {item.id: item for item in self.items.all()}
+        layout = {item_id: item.position_u for item_id, item in items.items()}
+        for item_id, position_u in positions.items():
+            if item_id not in items:
+                raise LayoutError(f'Device {item_id} is not part of this rack.')
+            if not isinstance(position_u, int) or isinstance(position_u, bool):
+                raise LayoutError('Positions must be whole numbers.')
+            layout[item_id] = position_u
+
+        spans = []
+        for item_id, position_u in layout.items():
+            item = items[item_id]
+            if position_u is None:
+                continue
+            top_u = position_u + item.height_u - 1
+            if position_u < 1 or top_u > self.height_u:
+                raise LayoutError(f'{item.display_name()} does not fit at U{position_u}.')
+            for other, other_bottom, other_top in spans:
+                if position_u <= other_top and other_bottom <= top_u:
+                    raise LayoutError(
+                        f'{item.display_name()} would overlap {other.display_name()}.')
+            spans.append((item, position_u, top_u))
+
+        with transaction.atomic():
+            for item_id, position_u in positions.items():
+                RackItem.objects.filter(id=item_id).update(position_u=position_u)
+
+class RackItem(models.Model):
+    '''Model representing a device mounted in a rack.'''
+    TYPE_CHOICES = [
+        ('SERVER', 'Server'),
+        ('PATCHFIELD', 'Patch panel'),
+        ('SWITCH', 'Switch'),
+        ('FIREWALL', 'Firewall'),
+        ('ROUTER', 'Router'),
+        ('OTHER', 'Other'),
+    ]
+    DEFAULT_COLORS = {
+        'SERVER': '#607d8b',
+        'PATCHFIELD': '#9e9e9e',
+        'SWITCH': '#1976d2',
+        'FIREWALL': '#c62828',
+        'ROUTER': '#2e7d32',
+        'OTHER': '#795548',
+    }
+    DEFAULT_PORT_COUNTS = {'PATCHFIELD': 24, 'SWITCH': 24}
+
+    rack = models.ForeignKey(Rack, on_delete=models.CASCADE, related_name='items')
+    item_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default='SERVER')
+    name = models.CharField(max_length=100, blank=True, default='',
+                            help_text='Optional when linked to a server')
+    color = models.CharField(max_length=7, blank=True, default='',
+                             help_text='Color of the device in the rack drawing')
+    height_u = models.PositiveSmallIntegerField(
+        default=1, validators=[MinValueValidator(1), MaxValueValidator(60)],
+        help_text='Height of the device in rack units (U)')
+    position_u = models.PositiveSmallIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)],
+        help_text='Bottom-most slot of the device (U1 is the bottom of the rack). '
+                  'Leave empty to use the highest free slot.')
+    server = models.ForeignKey('Server', on_delete=models.SET_NULL, null=True, blank=True,
+                               related_name='rack_items',
+                               help_text='Link this device to an existing server (optional)')
+    port_count = models.PositiveSmallIntegerField(
+        default=0, validators=[MaxValueValidator(96)], help_text='Number of ports')
+    note = models.TextField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-position_u']
+
+    def __str__(self):
+        return self.display_name()
+
+    def display_name(self):
+        '''Returns the name, the linked server's name or the device type.'''
+        if self.name:
+            return self.name
+        if self.server:
+            return self.server.name
+        return self.get_item_type_display()
+
+    def display_color(self):
+        '''Returns the color or the default color of the device type.'''
+        return self.color or self.DEFAULT_COLORS.get(self.item_type, '#607d8b')
+
+    def text_color(self):
+        '''Returns black or white, whichever is readable on display_color.'''
+        color = self.display_color()
+        if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
+            return '#fff'
+
+        def channel(value):
+            value = int(value, 16) / 255
+            return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+        luminance = 0.2126 * channel(color[1:3]) + 0.7152 * channel(color[3:5]) + \
+            0.0722 * channel(color[5:7])
+        return '#000' if luminance > 0.179 else '#fff'
+
+    @property
+    def top_u(self):
+        '''Top-most slot occupied by the device.'''
+        return self.position_u + self.height_u - 1
+
+    @property
+    def grid_row_start(self):
+        '''CSS grid row of the device's top edge (row 1 is the top slot of the rack).'''
+        return self.rack.height_u - self.top_u + 1
+
+    @property
+    def port_rows(self):
+        '''Number of rows the ports are drawn in.'''
+        return 1 if self.port_count <= 24 else 2
+
+    @property
+    def port_columns(self):
+        '''Number of columns the ports are drawn in.'''
+        return math.ceil(self.port_count / self.port_rows)
+
+    def clean(self):
+        if self.position_u is None:
+            raise ValidationError({'position_u':
+                f'No free space in this rack for a {self.height_u}U device.'})
+        if not self.rack.is_free(self.position_u, self.height_u, exclude_item_id=self.pk):
+            raise ValidationError({'position_u':
+                'This position is outside the rack or overlaps another device.'})
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self.sync_ports()
+
+    def sync_ports(self):
+        '''Creates missing ports 1..port_count and removes ports above port_count.'''
+        self.ports.filter(number__gt=self.port_count).delete()
+        existing = set(self.ports.values_list('number', flat=True))
+        RackPort.objects.bulk_create([
+            RackPort(item=self, number=number)
+            for number in range(1, self.port_count + 1) if number not in existing])
+
+class RackPort(models.Model):
+    '''Model representing a port of a rack device. Port-to-port links are symmetric.'''
+    STATUS_CHOICES = [
+        ('UNCONNECTED', 'Unconnected'),
+        ('CONNECTED', 'Connected'),
+        ('RESERVED', 'Reserved'),
+        ('FAULTY', 'Faulty'),
+    ]
+
+    item = models.ForeignKey(RackItem, on_delete=models.CASCADE, related_name='ports')
+    number = models.PositiveSmallIntegerField()
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='UNCONNECTED')
+    connected_port = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name='+',
+                                       help_text='Port this port is cabled to')
+    connected_item = models.ForeignKey(RackItem, on_delete=models.SET_NULL, null=True,
+                                       blank=True, related_name='+',
+                                       help_text='Device this port is connected to')
+    connected_server = models.ForeignKey('Server', on_delete=models.SET_NULL, null=True,
+                                         blank=True, related_name='+',
+                                         help_text='Server this port is connected to')
+    note = models.CharField(max_length=200, blank=True, default='')
+
+    class Meta:
+        ordering = ['item', 'number']
+        constraints = [
+            models.UniqueConstraint(fields=['item', 'number'], name='unique_rack_port_number'),
+        ]
+
+    def __str__(self):
+        return f'{self.item.rack.name} / {self.item.display_name()} · Port {self.number}'
+
+    def target_label(self):
+        '''Returns a short label of what this port is connected to, or an empty string.'''
+        if self.connected_port:
+            return f'{self.connected_port.item.display_name()} · Port {self.connected_port.number}'
+        if self.connected_item:
+            return self.connected_item.display_name()
+        if self.connected_server:
+            return self.connected_server.name
+        return ''
+
+    def tooltip(self):
+        '''Returns the hover text of the port.'''
+        text = f'Port {self.number} · {self.get_status_display()}'
+        target = self.target_label()
+        if target:
+            text += f' → {target}'
+        if self.note:
+            text += f' · {self.note}'
+        return text
+
+    def save(self, *args, **kwargs):
+        old_partner_id = RackPort.objects.filter(pk=self.pk).values_list(
+            'connected_port_id', flat=True).first() if self.pk else None
+        has_target = self.connected_port_id or self.connected_item_id or self.connected_server_id
+        if has_target and self.status == 'UNCONNECTED':
+            self.status = 'CONNECTED'
+        super().save(*args, **kwargs)
+
+        unlinked = {'connected_port': None, 'status': 'UNCONNECTED'}
+        if old_partner_id and old_partner_id != self.connected_port_id:
+            RackPort.objects.filter(pk=old_partner_id, connected_port_id=self.pk).update(**unlinked)
+        if self.connected_port_id:
+            # Free the partner: nobody else may point at it, and it may not point elsewhere.
+            RackPort.objects.filter(connected_port_id=self.connected_port_id).exclude(
+                pk=self.pk).update(**unlinked)
+            third_id = RackPort.objects.filter(pk=self.connected_port_id).values_list(
+                'connected_port_id', flat=True).first()
+            if third_id and third_id != self.pk:
+                RackPort.objects.filter(pk=third_id).update(**unlinked)
+            partner = RackPort.objects.filter(pk=self.connected_port_id)
+            partner.update(connected_port=self.pk, connected_item=None, connected_server=None)
+            # A new link connects the partner; an existing link keeps its status (e.g. Faulty).
+            if old_partner_id != self.connected_port_id:
+                partner.update(status='CONNECTED')
+            else:
+                partner.filter(status='UNCONNECTED').update(status='CONNECTED')

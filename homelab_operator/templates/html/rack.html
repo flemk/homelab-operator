@@ -1,0 +1,60 @@
+{% extends 'html/base.html' %}
+{% load static %}
+
+{% block title %}
+    {{ rack.name }} - Homelab Operator
+{% endblock %}
+
+{% block content %}
+    <div>
+        <span class="mobile-wrap">
+            <h2 style="margin-bottom: 0.25rem;">
+                <i class="fa-solid fa-layer-group" style="font-size: 1.25rem; width: 1.25rem; margin-right: .5rem;"></i>
+                {{ rack.name }}
+            </h2>
+            <span style="margin: auto 0 0 auto;">
+                {% with homelab_id=homelab.id|stringformat:'s' %}
+                    {% include 'html_components/inline_button.html' with label='Back' fa_icon='fa-arrow-left' href='/dashboard/'|add:homelab_id %}
+                {% endwith %}
+            </span>
+            <div style="width: 1rem;"></div>
+            {% with rack_id=rack.id|stringformat:'s' %}
+                <span style="margin: auto 0 0 0;">
+                    {% include 'html_components/inline_button.html' with label='Settings' fa_icon='fa-gear' href='/edit/rack/'|add:rack_id|add:'/' %}
+                </span>
+                <div style="width: 1rem;"></div>
+                <span style="margin: auto 0 0 0;">
+                    {% include 'html_components/inline_button.html' with label='Device' fa_icon='fa-plus' href='/create/rack_item/'|add:rack_id|add:'/' %}
+                </span>
+            {% endwith %}
+        </span>
+    </div>
+    <div class="soft">
+        Drag a device to move it, or drop it onto a device of the same height to swap them. The arrows move a device by one slot.
+        Click a name or a port to edit it, or the <i class="fa-solid fa-plus"></i> of an empty slot to add a device there.
+    </div>
+    {% if rack.note %}
+        <div class="soft">{{ rack.note }}</div>
+    {% endif %}
+    <div class="spacer" style="height: .5rem;"></div>
+    <div id="rack-error" class="message error retain soft hidden"></div>
+    {% csrf_token %}
+    <div class="spacer" style="height: .5rem;"></div>
+
+    <div class="rack-display">
+        {% include 'html_components/rack_drawing.html' with rack=rack editable=True %}
+    </div>
+    {% include 'html_components/rack_legend.html' %}
+
+    <script src="{% static 'js/rack_editor.js' %}"></script>
+    <script>
+        initRackEditor(document.querySelector('.rack-frame'), "{% url 'save_rack_layout' rack.id %}");
+        {% if api_key %}
+            {% for item in rack.items.all %}
+                {% if item.server %}
+                    check_online("/is_online/{{ api_key }}/0/{{ item.server.id }}/", "server_{{ item.server.id }}");
+                {% endif %}
+            {% endfor %}
+        {% endif %}
+    </script>
+{% endblock %}

@@ -1,0 +1,79 @@
+{% comment %}
+    Draws one rack. Parameters:
+        rack      Rack instance (prefetch items, their server and ports)
+        editable  True on the layout editor: adds drag & drop hooks, "+" on empty slots and links
+        api_key   optional, enables the asynchronous online dot of linked servers
+{% endcomment %}
+<div class="rack">
+    <div class="rack-header">
+        <b>{{ rack.name }}</b>
+        <span class="soft">{{ rack.height_u }}U</span>
+        {% if not editable %}
+            <span style="margin-left: auto;">
+                {% with rack_id=rack.id|stringformat:'s' %}
+                    {% include 'html_components/inline_button.html' with label='Edit' fa_icon='fa-pen-to-square' href='/rack/'|add:rack_id|add:'/' %}
+                {% endwith %}
+            </span>
+        {% endif %}
+    </div>
+    {% if rack.note and not editable %}
+        <div class="soft">{{ rack.note }}</div>
+    {% endif %}
+    <div class="rack-frame{% if editable %} rack-editable{% endif %}" data-rack-id="{{ rack.id }}" data-height-u="{{ rack.height_u }}" style="--rack-height-u: {{ rack.height_u }};">
+        {% for u in rack.u_numbers %}
+            <div class="rack-slot" data-u="{{ u }}" style="grid-row: {{ forloop.counter }};">
+                <span class="rack-u">{{ u }}</span>
+                {% if editable %}
+                    <a class="rack-add" href="/create/rack_item/{{ rack.id }}/?position={{ u }}" title="Add a device at U{{ u }}">
+                        <i class="fa-solid fa-plus"></i>
+                    </a>
+                {% endif %}
+            </div>
+        {% endfor %}
+        {% for item in rack.items.all %}
+            {% if item.position_u %}
+                <div class="rack-item"
+                     data-item-id="{{ item.id }}" data-position-u="{{ item.position_u }}" data-height-u="{{ item.height_u }}"
+                     {% if editable %}draggable="true"{% endif %}
+                     title="{{ item.get_item_type_display }}{% if item.note %} · {{ item.note }}{% endif %}"
+                     style="grid-row: {{ item.grid_row_start }} / span {{ item.height_u }}; background-color: {{ item.display_color }}; color: {{ item.text_color }};">
+                    <div class="rack-item-label">
+                        {% if editable %}
+                            <a href="/edit/rack_item/{{ item.id }}/" draggable="false">{{ item.display_name }}</a>
+                        {% elif item.server %}
+                            <a href="#" onclick="event.preventDefault(); el=document.getElementById('{{ item.server.name|escapejs }}'); if (el) { window.scrollTo({top: el.getBoundingClientRect().top + window.scrollY - 6 * parseFloat(getComputedStyle(document.documentElement).fontSize)}); el.style.animation='highlight 0.5s'; }">{{ item.display_name }}</a>
+                        {% else %}
+                            <span>{{ item.display_name }}</span>
+                        {% endif %}
+                        {% if item.server %}
+                            {% if api_key %}
+                                <span class="indicator-dot loading-dot" id="server_{{ item.server.id }}">&nbsp;</span>
+                            {% elif item.server.is_online %}
+                                <span class="indicator-dot success-dot">&nbsp;</span>
+                            {% else %}
+                                <span class="indicator-dot error-dot">&nbsp;</span>
+                            {% endif %}
+                        {% endif %}
+                    </div>
+                    {% if item.port_count %}
+                        <div class="rack-ports" style="--port-columns: {{ item.port_columns }};">
+                            {% for port in item.ports.all %}
+                                {% if editable %}
+                                    <a class="rack-port port-{{ port.status|lower }}" href="/edit/rack_port/{{ port.id }}/" title="{{ port.tooltip }}" draggable="false"></a>
+                                {% else %}
+                                    <span class="rack-port port-{{ port.status|lower }}" title="{{ port.tooltip }}"></span>
+                                {% endif %}
+                            {% endfor %}
+                        </div>
+                    {% endif %}
+                    {% if editable %}
+                        <div class="rack-item-controls">
+                            <button type="button" class="rack-up" title="Move up"><i class="fa-solid fa-chevron-up"></i></button>
+                            <button type="button" class="rack-down" title="Move down"><i class="fa-solid fa-chevron-down"></i></button>
+                        </div>
+                    {% endif %}
+                </div>
+            {% endif %}
+        {% endfor %}
+    </div>
+</div>

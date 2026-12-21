@@ -8,10 +8,9 @@ from django.contrib.auth import logout, authenticate, login
 from django.contrib.auth.decorators import login_required
 from django.db.models import Q
 
-from .models import Server, Service, Homelab, UserProfile, AppState, MaintenancePlan, \
-    MaintenanceReport
+from .models import Server, Service, Homelab, UserProfile, AppState, Wiki
 from .helpers.helpers import rate_limit, process_schedules, update_uptime_statistics
-from .forms import UserProfileForm, MaintenancePlanForm, MaintenanceReportForm
+from .forms import UserProfileForm
 
 from .views_exp.homelab import create_homelab, edit_homelab, delete_homelab
 from .views_exp.server import edit_server, delete_server, create_server
@@ -26,6 +25,8 @@ from .views_exp.auto_discover import auto_discover, auto_discover_results, auto_
 from .views_exp.ingress import ingress, create_ingress, edit_ingress, delete_ingress
 from .views_exp.maintenance import maintenance, create_maintenance, edit_maintenance, \
     create_report, edit_report
+from .views_exp.rack import rack_layout, save_rack_layout, create_rack, edit_rack, \
+    delete_rack, create_rack_item, edit_rack_item, delete_rack_item, edit_rack_port
 
 def login_view(request):
     context = {}
@@ -40,6 +41,8 @@ def login_view(request):
 
     if request.user.is_authenticated:
         return redirect('dashboard_default')
+    
+    context['public_wikis'] = Wiki.objects.filter(public=True).order_by('-title')[:3]
 
     return render(request, 'html/login.html', context)
 
@@ -125,6 +128,7 @@ def dashboard(request, homelab_id=None):
     networks_select = [{'name': network.name,
                         'id': network.id,
                         'subname': network.subnet or 'No subnet defined',
+                        'confirm': True,
                         'title': 'Performing Auto-Discover',
                         'message': 'Do you want to auto-discover servers and services in ' + \
                             f'your homelab on <u>{network.subnet}</u>?<br><br>After confirming, ' + \
@@ -133,15 +137,28 @@ def dashboard(request, homelab_id=None):
                             'as a background task.<br><br>Do not refresh this page.',
                         'redirect_url_confirmed': f'/auto_discover/{network.id}/',
                         'redirect_url_declined': '/dashboard/',} for network in networks]
+    server_select = [{'name': 'Server',
+                      'subname': 'Create a Server',
+                      'href': '/create/server/'},
+                      {'name': 'Service',
+                      'subname': 'Create a Service',
+                      'href': '/create/service/'},
+                      {'name': 'Schedule',
+                      'subname': 'Create a Schedule',
+                      'href': '/create/schedule/'},]
 
     context = {
         'servers': servers,
         'networks': networks,
         'networks_select': networks_select,
+        'server_select': server_select,
         'homelabs': homelabs,
         'homelab': homelab,
         'wiki': homelab.wiki.first() if homelab.wiki.exists() else None,
         'ingresses': homelab.ingresses.all(),
+        'racks': homelab.racks.prefetch_related(
+            'items__server', 'items__ports__connected_port__item__server',
+            'items__ports__connected_item__server', 'items__ports__connected_server'),
         'api_key': os.environ.get('API_KEY', 'DEFAULT_API_KEY'),
     }
     return render(request, 'html/dashboard.html', context)
