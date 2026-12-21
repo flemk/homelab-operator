@@ -71,6 +71,11 @@
             {% include 'html/dashboard-sections/wiki.html' with servers=servers wiki=wiki %}
         {% endif %}
 
+        {# Rack #}
+        {% if user.profile.show_rack %}
+            {% include 'html/dashboard-sections/rack.html' with racks=racks %}
+        {% endif %}
+
         {# ByteBuddies #}
         {% include 'html/dashboard-sections/byte_buddies.html' %}
 

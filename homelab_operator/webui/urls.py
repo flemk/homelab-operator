@@ -67,6 +67,16 @@ urlpatterns = [
     path('edit/ingress/<int:ingress_id>/', views.edit_ingress, name='edit_ingress'),
     path('delete/ingress/<int:ingress_id>/', views.delete_ingress, name='delete_ingress'),
 
+    path('rack/<int:rack_id>/', views.rack_layout, name='rack_layout'),
+    path('rack/<int:rack_id>/layout/', views.save_rack_layout, name='save_rack_layout'),
+    path('create/rack/<int:homelab_id>/', views.create_rack, name='create_rack'),
+    path('edit/rack/<int:rack_id>/', views.edit_rack, name='edit_rack'),
+    path('delete/rack/<int:rack_id>/', views.delete_rack, name='delete_rack'),
+    path('create/rack_item/<int:rack_id>/', views.create_rack_item, name='create_rack_item'),
+    path('edit/rack_item/<int:item_id>/', views.edit_rack_item, name='edit_rack_item'),
+    path('delete/rack_item/<int:item_id>/', views.delete_rack_item, name='delete_rack_item'),
+    path('edit/rack_port/<int:port_id>/', views.edit_rack_port, name='edit_rack_port'),
+
     path('create/shutdown_url/<int:server_id>/',
          views.create_shutdown_url, name='create_shutdown_url'),
     path('edit/shutdown_url/<int:shutdown_url_id>/',

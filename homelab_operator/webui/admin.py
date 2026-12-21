@@ -3,7 +3,7 @@ from django.contrib.contenttypes.admin import GenericTabularInline
 
 from .models import Server, Service, Network, WOLSchedule, ShutdownURLConfiguration, Homelab, \
     Wiki, UserProfile, ServerUptimeStatistic, AppState, Ingress, MaintenancePlan, \
-    MaintenanceReport
+    MaintenanceReport, Rack, RackItem, RackPort
 
 @admin.register(UserProfile)
 class UserProfileAdmin(admin.ModelAdmin):
@@ -58,3 +58,15 @@ class MaintenancePlanAdmin(admin.ModelAdmin):
 @admin.register(MaintenanceReport)
 class MaintenanceReportAdmin(admin.ModelAdmin):
     list_display = ('certifier', 'result', 'date')
+
+@admin.register(Rack)
+class RackAdmin(admin.ModelAdmin):
+    list_display = ('name', 'homelab', 'height_u')
+
+@admin.register(RackItem)
+class RackItemAdmin(admin.ModelAdmin):
+    list_display = ('display_name', 'rack', 'item_type', 'position_u', 'height_u')
+
+@admin.register(RackPort)
+class RackPortAdmin(admin.ModelAdmin):
+    list_display = ('item', 'number', 'status')

@@ -2,11 +2,10 @@
 
 from django.forms import ModelForm, DateTimeInput, BooleanField, CharField, Textarea, \
     ModelMultipleChoiceField, CheckboxSelectMultiple, ChoiceField, Select, ValidationError, \
-    DateInput
+    DateInput, TextInput
 from .models import Server, Service, Network, WOLSchedule, ShutdownURLConfiguration, Homelab, \
-    Wiki, UserProfile, Ingress, MaintenancePlan, MaintenanceReport
+    Wiki, UserProfile, Ingress, MaintenancePlan, MaintenanceReport, Rack, RackItem, RackPort
 from .widgets import HoCheckbox
-from django.utils.safestring import mark_safe
 
 class UserProfileForm(ModelForm):
     '''Form for creating and updating UserProfile instances.'''
@@ -16,6 +15,10 @@ class UserProfileForm(ModelForm):
         label=UserProfile._meta.get_field('show_networks').help_text), required=False, label='')
     show_ingress = BooleanField(widget=HoCheckbox(
         label=UserProfile._meta.get_field('show_ingress').help_text), required=False, label='')
+    show_rack = BooleanField(widget=HoCheckbox(
+        label=UserProfile._meta.get_field('show_rack').help_text), required=False, label='')
+    #show_byte_buddies = BooleanField(widget=HoCheckbox(
+    #    label=UserProfile._meta.get_field('show_byte_buddies').help_text), required=False, label='')
     dark_mode = BooleanField(widget=HoCheckbox(
         label=UserProfile._meta.get_field('dark_mode').help_text), required=False, label='')
 
@@ -350,3 +353,87 @@ class MaintenanceReportForm(ModelForm):
             'report_date': DateInput(attrs={'type': 'date'}),
             'content': Textarea(attrs={'rows': 5}),
         }
+
+class RackForm(ModelForm):
+    '''Form for creating and updating Rack instances.'''
+    def clean_height_u(self):
+        '''Prevents shrinking the rack below its highest occupied slot.'''
+        height_u = self.cleaned_data['height_u']
+        if self.instance.pk:
+            tops = [item.top_u for item in self.instance.items.all()
+                    if item.position_u is not None]
+            if tops and height_u < max(tops):
+                raise ValidationError(
+                    f'Devices occupy up to U{max(tops)}; move them before shrinking the rack.')
+        return height_u
+
+    class Meta:
+        model = Rack
+        fields = ['name', 'height_u', 'note']
+
+class RackItemForm(ModelForm):
+    '''Form for creating and updating devices of a rack.'''
+    def __init__(self, *args, rack, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.instance.rack = rack
+        self.fields['server'].queryset = Server.objects.filter(homelab=rack.homelab)
+        self.fields['color'].initial = self.instance.display_color()
+        self.fields['position_u'].required = False
+        self.fields['port_count'].help_text = \
+            'Number of ports. New patch panels and switches get 24 when left at 0.'
+
+    def clean(self):
+        cleaned_data = super().clean()
+        # An untouched color picker keeps the stored color (empty = default color of the type).
+        if 'color' not in self.changed_data:
+            cleaned_data['color'] = self.instance.color
+        item_type = cleaned_data.get('item_type')
+        if not self.instance.pk and 'port_count' not in self.changed_data:
+            cleaned_data['port_count'] = RackItem.DEFAULT_PORT_COUNTS.get(item_type, 0)
+        height_u = cleaned_data.get('height_u')
+        if cleaned_data.get('position_u') is None and height_u:
+            cleaned_data['position_u'] = self.instance.rack.free_position(
+                height_u, exclude_item_id=self.instance.pk)
+        return cleaned_data
+
+    class Meta:
+        model = RackItem
+        fields = ['item_type', 'name', 'server', 'color', 'height_u', 'position_u',
+                  'port_count', 'note']
+        widgets = {
+            'color': TextInput(attrs={'type': 'color'}),
+        }
+
+class RackPortForm(ModelForm):
+    '''Form for updating a port of a rack device.'''
+    TARGETS = ['connected_port', 'connected_item', 'connected_server']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        homelab = self.instance.item.rack.homelab
+        self.fields['connected_port'].queryset = RackPort.objects.filter(
+            item__rack__homelab=homelab).exclude(pk=self.instance.pk).select_related(
+                'item__rack', 'item__server')
+        self.fields['connected_item'].queryset = RackItem.objects.filter(
+            rack__homelab=homelab).exclude(pk=self.instance.item_id).select_related('server')
+        self.fields['connected_server'].queryset = Server.objects.filter(homelab=homelab)
+
+    def clean(self):
+        cleaned_data = super().clean()
+        targets = [name for name in self.TARGETS if cleaned_data.get(name)]
+        if len(targets) > 1:
+            # form.html only renders field errors, so attach it to the first target field.
+            self.add_error('connected_port', 'Choose at most one connection target.')
+            return cleaned_data
+        status_changed = 'status' in self.changed_data
+        if status_changed and cleaned_data.get('status') == 'UNCONNECTED':
+            for name in self.TARGETS:
+                cleaned_data[name] = None
+        elif targets and not status_changed and set(self.TARGETS) & set(self.changed_data):
+            # Choosing a new target connects the port; an explicit status choice wins.
+            cleaned_data['status'] = 'CONNECTED'
+        return cleaned_data
+
+    class Meta:
+        model = RackPort
+        fields = ['status', 'connected_port', 'connected_item', 'connected_server', 'note']
